@@ -99,7 +99,7 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
         WorldgenRandom r = new WorldgenRandom(new LegacyRandomSource(sphereSeed));
         float f = r.nextFloat() % 0.7f - 0.5f;
         int centerY = (int) ((Math.pow(f, 3) + 0.5) * (this.sphereRadius * 2 - this.sphereRadius * 4)) + this.sphereRadius * 2;
-        int maxJitter = this.sphereDistance / 6;
+        int maxJitter = this.sphereDistance / 4;
         int jitterX = r.nextInt(maxJitter * 2 + 1) - maxJitter;
         int jitterZ = r.nextInt(maxJitter * 2 + 1) - maxJitter;
         return new BlockPos(gridX + jitterX, centerY, gridZ + jitterZ);
@@ -142,7 +142,7 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
         long radiusSeed = (long) gridX * 132897987541L ^ (long) gridZ * 341873128712L ^ this.seed;
         WorldgenRandom r = new WorldgenRandom(new LegacyRandomSource(radiusSeed));
         int minR = this.sphereRadius / 2;
-        int maxR = (int) (this.sphereRadius * 1.25);
+        int maxR = this.sphereRadius; // capped so 2*maxR <= sphereDistance - 2*maxJitter (no overlap)
         return minR + r.nextInt(maxR - minR + 1);
     }
 
