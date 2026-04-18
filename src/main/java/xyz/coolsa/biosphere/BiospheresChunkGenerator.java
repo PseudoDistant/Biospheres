@@ -443,15 +443,11 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
         }
     }
 
-    // Bridge slope math: for each direction, the bridge must reach the neighbor's
-    // center Y when pos crosses the neighbor's sphere edge.
-    //
-    // At the source sphere edge:  currentPos = 0  →  bridge Y = centerPos.getY()
-    // At the neighbor sphere edge: currentPos = ±span  →  bridge Y = nesw[i].getY()
-    // Therefore: slope = heightDiff / ±span
-    //
-    // span for +X: nesw[0].X - centerPos.X - centerR - neighborR  (positive)
-    // At nesw[0]'s -X edge: currentPos = centerPos.X - (nesw[0].X - neighborR) + centerR = -span  →  slope = heightDiff / -span
+    // Bridge math: Y slope is interpolated over the bridge span (existing).
+    // Lateral (XZ) offset between sphere centers is also interpolated linearly
+    // so the bridge corridor tracks from centerPos's axis to nesw[i]'s axis.
+    // t = progress along bridge [0=source edge, 1=neighbor edge]
+    // bridgeZ (X-axis bridges) or bridgeX (Z-axis bridges) = interpolated lateral center
     public void makeBridges(BlockPos pos, BlockPos centerPos, BlockPos[] nesw, WorldGenLevel region,
             BlockPos.MutableBlockPos current) {
         double dx = centerPos.getX() - pos.getX();
@@ -459,66 +455,73 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
         double radialDistance = Math.sqrt(dx * dx + dz * dz);
         int centerR = getSphereRadius(centerPos.getX(), centerPos.getZ());
 
+        if (radialDistance <= centerR - 2) return;
+
         for (int i = 0; i < 4; i++) {
-            if (radialDistance > centerR - 2) {
-                int neighborR = getSphereRadius(nesw[i].getX(), nesw[i].getZ());
-                double slope = nesw[i].getY() - centerPos.getY();
-                double currentPos;
-                switch (i) {
-                    case 0: { // +X bridge to nesw[0]
-                        double span = nesw[i].getX() - centerPos.getX() - centerR - neighborR;
-                        if (span <= 0) break;
-                        slope /= -span;
-                        currentPos = centerPos.getX() - pos.getX() + centerR;
-                        if (pos.getZ() <= centerPos.getZ() + 2 && pos.getZ() >= centerPos.getZ() - 2 && pos.getX() > centerPos.getX())
-                            fillBridgeSlice(new BlockPos(pos.getX(), (int)(slope * currentPos + centerPos.getY()), pos.getZ()), centerPos, region, current, true);
-                        break;
-                    }
-                    case 1: { // -X bridge to nesw[1]
-                        double span = centerPos.getX() - nesw[i].getX() - centerR - neighborR;
-                        if (span <= 0) break;
-                        slope /= span;
-                        currentPos = centerPos.getX() - pos.getX() - centerR;
-                        if (pos.getZ() <= centerPos.getZ() + 2 && pos.getZ() >= centerPos.getZ() - 2 && pos.getX() < centerPos.getX())
-                            fillBridgeSlice(new BlockPos(pos.getX(), (int)(slope * currentPos + centerPos.getY()), pos.getZ()), centerPos, region, current, true);
-                        break;
-                    }
-                    case 2: { // +Z bridge to nesw[2]
-                        double span = nesw[i].getZ() - centerPos.getZ() - centerR - neighborR;
-                        if (span <= 0) break;
-                        slope /= -span;
-                        currentPos = centerPos.getZ() - pos.getZ() + centerR;
-                        if (pos.getX() <= centerPos.getX() + 2 && pos.getX() >= centerPos.getX() - 2 && pos.getZ() > centerPos.getZ())
-                            fillBridgeSlice(new BlockPos(pos.getX(), (int)(slope * currentPos + centerPos.getY()), pos.getZ()), centerPos, region, current, false);
-                        break;
-                    }
-                    case 3: { // -Z bridge to nesw[3]
-                        double span = centerPos.getZ() - nesw[i].getZ() - centerR - neighborR;
-                        if (span <= 0) break;
-                        slope /= span;
-                        currentPos = centerPos.getZ() - pos.getZ() - centerR;
-                        if (pos.getX() <= centerPos.getX() + 2 && pos.getX() >= centerPos.getX() - 2 && pos.getZ() < centerPos.getZ())
-                            fillBridgeSlice(new BlockPos(pos.getX(), (int)(slope * currentPos + centerPos.getY()), pos.getZ()), centerPos, region, current, false);
-                        break;
-                    }
+            int neighborR = getSphereRadius(nesw[i].getX(), nesw[i].getZ());
+            double heightDiff = nesw[i].getY() - centerPos.getY();
+
+            switch (i) {
+                case 0: { // +X bridge
+                    double span = nesw[i].getX() - centerPos.getX() - centerR - neighborR;
+                    if (span <= 0 || pos.getX() <= centerPos.getX()) break;
+                    double t = Math.max(0, Math.min(1, (pos.getX() - (centerPos.getX() + centerR)) / span));
+                    int bridgeZ = (int)(centerPos.getZ() + t * (nesw[i].getZ() - centerPos.getZ()));
+                    if (Math.abs(pos.getZ() - bridgeZ) > 2) break;
+                    double cp = centerPos.getX() - pos.getX() + centerR;
+                    int bridgeY = (int)(heightDiff / -span * cp + centerPos.getY());
+                    fillBridgeSlice(pos.getX(), bridgeY, pos.getZ(), bridgeZ, region, current, true);
+                    break;
+                }
+                case 1: { // -X bridge
+                    double span = centerPos.getX() - nesw[i].getX() - centerR - neighborR;
+                    if (span <= 0 || pos.getX() >= centerPos.getX()) break;
+                    double t = Math.max(0, Math.min(1, ((centerPos.getX() - centerR) - pos.getX()) / span));
+                    int bridgeZ = (int)(centerPos.getZ() + t * (nesw[i].getZ() - centerPos.getZ()));
+                    if (Math.abs(pos.getZ() - bridgeZ) > 2) break;
+                    double cp = centerPos.getX() - pos.getX() - centerR;
+                    int bridgeY = (int)(heightDiff / span * cp + centerPos.getY());
+                    fillBridgeSlice(pos.getX(), bridgeY, pos.getZ(), bridgeZ, region, current, true);
+                    break;
+                }
+                case 2: { // +Z bridge
+                    double span = nesw[i].getZ() - centerPos.getZ() - centerR - neighborR;
+                    if (span <= 0 || pos.getZ() <= centerPos.getZ()) break;
+                    double t = Math.max(0, Math.min(1, (pos.getZ() - (centerPos.getZ() + centerR)) / span));
+                    int bridgeX = (int)(centerPos.getX() + t * (nesw[i].getX() - centerPos.getX()));
+                    if (Math.abs(pos.getX() - bridgeX) > 2) break;
+                    double cp = centerPos.getZ() - pos.getZ() + centerR;
+                    int bridgeY = (int)(heightDiff / -span * cp + centerPos.getY());
+                    fillBridgeSlice(pos.getX(), bridgeY, pos.getZ(), bridgeX, region, current, false);
+                    break;
+                }
+                case 3: { // -Z bridge
+                    double span = centerPos.getZ() - nesw[i].getZ() - centerR - neighborR;
+                    if (span <= 0 || pos.getZ() >= centerPos.getZ()) break;
+                    double t = Math.max(0, Math.min(1, ((centerPos.getZ() - centerR) - pos.getZ()) / span));
+                    int bridgeX = (int)(centerPos.getX() + t * (nesw[i].getX() - centerPos.getX()));
+                    if (Math.abs(pos.getX() - bridgeX) > 2) break;
+                    double cp = centerPos.getZ() - pos.getZ() - centerR;
+                    int bridgeY = (int)(heightDiff / span * cp + centerPos.getY());
+                    fillBridgeSlice(pos.getX(), bridgeY, pos.getZ(), bridgeX, region, current, false);
+                    break;
                 }
             }
         }
     }
 
-    public void fillBridgeSlice(BlockPos pos, BlockPos centerPos, WorldGenLevel region,
+    // lateralCenter: interpolated Z (X-axis bridges) or X (Z-axis bridges) of the bridge centerline at this slice.
+    public void fillBridgeSlice(int x, int y, int z, int lateralCenter, WorldGenLevel region,
             BlockPos.MutableBlockPos current, boolean isOnXAxis) {
-        int x = pos.getX(), y = pos.getY(), z = pos.getZ();
-        int cx = centerPos.getX(), cz = centerPos.getZ();
         region.setBlock(current.set(x, y - 1, z), defaultBridge, 2);
         region.setBlock(current.set(x, y,     z), Blocks.AIR.defaultBlockState(), 2);
         region.setBlock(current.set(x, y + 1, z), Blocks.AIR.defaultBlockState(), 2);
         if (isOnXAxis) {
-            region.setBlock(current.set(x, y, cz + 2), defaultEdge, 2);
-            region.setBlock(current.set(x, y, cz - 2), defaultEdge, 2);
+            region.setBlock(current.set(x, y, lateralCenter + 2), defaultEdge, 2);
+            region.setBlock(current.set(x, y, lateralCenter - 2), defaultEdge, 2);
         } else {
-            region.setBlock(current.set(cx + 2, y, z), defaultEdge, 2);
-            region.setBlock(current.set(cx - 2, y, z), defaultEdge, 2);
+            region.setBlock(current.set(lateralCenter + 2, y, z), defaultEdge, 2);
+            region.setBlock(current.set(lateralCenter - 2, y, z), defaultEdge, 2);
         }
         region.setBlock(current.set(x, y + 2, z), Blocks.AIR.defaultBlockState(), 2);
         region.setBlock(current.set(x, y + 3, z), Blocks.AIR.defaultBlockState(), 2);
