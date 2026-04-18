@@ -28,6 +28,7 @@ import net.minecraft.world.level.levelgen.synth.PerlinNoise;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.IntStream;
@@ -117,16 +118,49 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
         return row * hexH();
     }
 
+    // Raw seeded Y for any grid cell — used as the "height landscape" base.
+    // Independent seed so jitter X/Z don't consume the same random stream.
+    private int getBaseY(int col, int row) {
+        int gx = hexWorldX(col, row);
+        int gz = hexWorldZ(row);
+        long ySeed = (long) gx * 132897987541L ^ (long) gz * 341873128712L ^ this.seed ^ 0x5A5A5A5AL;
+        WorldgenRandom r = new WorldgenRandom(new LegacyRandomSource(ySeed));
+        int minY = this.sphereRadius + 10;
+        int maxY = this.getGenDepth() - this.sphereRadius - 10;
+        return minY + r.nextInt(maxY - minY + 1);
+    }
+
+    // Median of the 6 hex neighbours' base Y values — gives a smooth landscape.
+    private int getNeighborMedianY(int col, int row) {
+        int[][] offsets = HEX_NEIGHBORS[Math.abs(row) & 1];
+        List<Integer> ys = new ArrayList<>(6);
+        for (int[] off : offsets) {
+            ys.add(getBaseY(col + off[0], row + off[1]));
+        }
+        Collections.sort(ys);
+        return ys.get(ys.size() / 2);
+    }
+
+    // Per-cell seeded ±25 block offset applied on top of the neighbor median.
+    private int getYOffset(int col, int row) {
+        int gx = hexWorldX(col, row);
+        int gz = hexWorldZ(row);
+        long offsetSeed = (long) gx * 987654321L ^ (long) gz * 246813579L ^ this.seed ^ 0xDEADL;
+        WorldgenRandom r = new WorldgenRandom(new LegacyRandomSource(offsetSeed));
+        return r.nextInt(51) - 25;
+    }
+
     // Jittered, Y-varied sphere centre for hex cell (col, row).
     // Returns null if this cell is marked as skipped (no sphere).
     private BlockPos getHexSphereCenter(int col, int row) {
         if (isHexSkipped(col, row)) return null;
         int gx = hexWorldX(col, row);
         int gz = hexWorldZ(row);
-        long sphereSeed = (long) gx * 341873128712L ^ (long) gz * 132897987541L ^ this.seed;
-        WorldgenRandom r = new WorldgenRandom(new LegacyRandomSource(sphereSeed));
-        float f = r.nextFloat() % 0.7f - 0.5f;
-        int centerY = (int)((Math.pow(f, 3) + 0.5) * (this.sphereRadius * 2 - this.sphereRadius * 4)) + this.sphereRadius * 2;
+        int minY = this.sphereRadius + 10;
+        int maxY = this.getGenDepth() - this.sphereRadius - 10;
+        int centerY = Math.max(minY, Math.min(maxY, getNeighborMedianY(col, row) + getYOffset(col, row)));
+        long jitterSeed = (long) gx * 341873128712L ^ (long) gz * 132897987541L ^ this.seed;
+        WorldgenRandom r = new WorldgenRandom(new LegacyRandomSource(jitterSeed));
         int maxJitter = this.sphereDistance / 4;
         int jitterX = r.nextInt(maxJitter * 2 + 1) - maxJitter;
         int jitterZ = r.nextInt(maxJitter * 2 + 1) - maxJitter;
@@ -205,17 +239,55 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
         return dx * dx + dz * dz;
     }
 
-    // Per-sphere radius. Snaps back to hex grid cell for a stable seed.
-    // Range: sphereRadius/2 .. sphereRadius (safe: 2*maxR <= D - 2*maxJitter).
-    public int getSphereRadius(int centerX, int centerZ) {
+    // Per-sphere radius via Voronoi-style edge budget split.
+    // Each edge between adjacent spheres shares a budget = dist(A,B) - 4 blocks.
+    // A seeded gaussian split s in [0.2, 0.8] divides the budget; convention: lower
+    // grid hash gets s, higher gets 1-s (order-independent, same result from either end).
+    // Final radius = min allocation across all edges, clamped to [0.3R, 1.5R].
+    // Guarantees rA + rB <= dist(A,B) for every adjacent pair — no overlap.
+    public int getSphereRadius(BlockPos center) {
+        int centerX = center.getX(), centerY = center.getY(), centerZ = center.getZ();
         int[] cr = getHexColRow(centerX, centerZ);
-        int gx = hexWorldX(cr[0], cr[1]);
-        int gz = hexWorldZ(cr[1]);
-        long radiusSeed = (long) gx * 132897987541L ^ (long) gz * 341873128712L ^ this.seed;
-        WorldgenRandom r = new WorldgenRandom(new LegacyRandomSource(radiusSeed));
-        int minR = this.sphereRadius / 2;
-        int maxR = this.sphereRadius;
-        return minR + r.nextInt(maxR - minR + 1);
+        int col = cr[0], row = cr[1];
+        int gx = hexWorldX(col, row);
+        int gz = hexWorldZ(row);
+        long hashSelf = (long) gx * 341873128712L ^ (long) gz * 132897987541L;
+
+        int[][] offsets = HEX_NEIGHBORS[Math.abs(row) & 1];
+        int minAlloc = Integer.MAX_VALUE;
+
+        for (int[] off : offsets) {
+            int ncol = col + off[0], nrow = row + off[1];
+            if (isHexSkipped(ncol, nrow)) continue;
+
+            int ngx = hexWorldX(ncol, nrow);
+            int ngz = hexWorldZ(nrow);
+            long hashNeighbor = (long) ngx * 341873128712L ^ (long) ngz * 132897987541L;
+
+            BlockPos nbPos = getHexSphereCenter(ncol, nrow);
+            if (nbPos == null) continue;
+
+            double dx = centerX - nbPos.getX();
+            double dy = centerY - nbPos.getY();
+            double dz = centerZ - nbPos.getZ();
+            double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            double budget = Math.max(0, dist - 4);
+
+            long edgeSeed = (hashSelf ^ hashNeighbor) ^ this.seed;
+            WorldgenRandom r = new WorldgenRandom(new LegacyRandomSource(edgeSeed));
+            double g = Math.max(-1.5, Math.min(1.5, r.nextGaussian()));
+            double s = Math.max(0.2, Math.min(0.8, g / 3.0 + 0.5));
+
+            double myFraction = hashSelf < hashNeighbor ? s : 1.0 - s;
+            int alloc = (int)(myFraction * budget);
+            minAlloc = Math.min(minAlloc, alloc);
+        }
+
+        if (minAlloc == Integer.MAX_VALUE) minAlloc = this.sphereRadius;
+
+        int minR = (int)(this.sphereRadius * 0.3);
+        int maxR = (int)(this.sphereRadius * 1.5);
+        return Math.max(minR, Math.min(maxR, minAlloc));
     }
 
     // Returns up to 6 non-skipped hex neighbours of centerPos's cell.
@@ -272,7 +344,7 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
 
         int xBase = chunk.getPos().getMinBlockX();
         int zBase = chunk.getPos().getMinBlockZ();
-        int centerR = getSphereRadius(centerPos.getX(), centerPos.getZ());
+        int centerR = getSphereRadius(centerPos);
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 
         for (int x = 0; x < 16; x++) {
@@ -325,7 +397,7 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
         double dx = nearestCenter.getX() - x;
         double dz = nearestCenter.getZ() - z;
         double dist = Math.sqrt(dx * dx + dz * dz);
-        if (dist < getSphereRadius(nearestCenter.getX(), nearestCenter.getZ())) return nearestCenter.getY();
+        if (dist < getSphereRadius(nearestCenter)) return nearestCenter.getY();
         return world.getMinY();
     }
 
@@ -337,7 +409,7 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
         if (center != null) {
             double dx = center.getX() - x;
             double dz = center.getZ() - z;
-            int centerR = getSphereRadius(center.getX(), center.getZ());
+            int centerR = getSphereRadius(center);
             if (Math.sqrt(dx * dx + dz * dz) <= centerR) {
                 double sphereHeight = Math.sqrt(centerR * centerR - dx * dx - dz * dz);
                 int lo = Math.max(0, center.getY() - (int) sphereHeight);
@@ -369,7 +441,7 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
 
         if (centerPos == null) return CompletableFuture.completedFuture(chunk);
 
-        int centerR = getSphereRadius(centerPos.getX(), centerPos.getZ());
+        int centerR = getSphereRadius(centerPos);
         Holder<Biome> centerBiome = getBiomeSourceAs().getBiomeHolderForSphere(centerPos.getX() / 4, centerPos.getZ() / 4);
         BlockState fluidBlock = getLakeBlock(centerPos, centerBiome);
 
@@ -471,7 +543,7 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
         BlockPos.MutableBlockPos current = new BlockPos.MutableBlockPos();
         BlockPos centerPos = getNearestCenterSphere(chunkCenter);
         if (centerPos == null) return;
-        int centerR = getSphereRadius(centerPos.getX(), centerPos.getZ());
+        int centerR = getSphereRadius(centerPos);
         Holder<Biome> centerBiome = getBiomeSourceAs().getBiomeHolderForSphere(centerPos.getX() / 4, centerPos.getZ() / 4);
 
         for (BlockPos pos : BlockPos.betweenClosed(
@@ -543,14 +615,14 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
     // Fence rails at the outer edges of the 5-block-wide corridor (lateralDist ≈ 2).
     public void makeBridges(BlockPos pos, BlockPos centerPos, BlockPos[] neighbors,
             WorldGenLevel region, BlockPos.MutableBlockPos current) {
-        int centerR = getSphereRadius(centerPos.getX(), centerPos.getZ());
+        int centerR = getSphereRadius(centerPos);
         double relX = pos.getX() - centerPos.getX();
         double relZ = pos.getZ() - centerPos.getZ();
         double radialDistance = Math.sqrt(relX * relX + relZ * relZ);
         if (radialDistance <= centerR - 2) return;
 
         for (BlockPos nb : neighbors) {
-            int neighborR = getSphereRadius(nb.getX(), nb.getZ());
+            int neighborR = getSphereRadius(nb);
             double ndx = nb.getX() - centerPos.getX();
             double ndz = nb.getZ() - centerPos.getZ();
             double centerToNeighborDist = Math.sqrt(ndx * ndx + ndz * ndz);
