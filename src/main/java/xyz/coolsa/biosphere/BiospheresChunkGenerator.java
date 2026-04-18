@@ -92,6 +92,60 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
     @Override
     public int getGenDepth() { return 256; }
 
+    // Returns the jittered sphere center for a given grid cell.
+    // Grid cell identity is (gridX, gridZ) — jitter is deterministic from those.
+    private BlockPos getSphereCenter(int gridX, int gridZ) {
+        long sphereSeed = (long) gridX * 341873128712L ^ (long) gridZ * 132897987541L ^ this.seed;
+        WorldgenRandom r = new WorldgenRandom(new LegacyRandomSource(sphereSeed));
+        float f = r.nextFloat() % 0.7f - 0.5f;
+        int centerY = (int) ((Math.pow(f, 3) + 0.5) * (this.sphereRadius * 2 - this.sphereRadius * 4)) + this.sphereRadius * 2;
+        int maxJitter = this.sphereDistance / 6;
+        int jitterX = r.nextInt(maxJitter * 2 + 1) - maxJitter;
+        int jitterZ = r.nextInt(maxJitter * 2 + 1) - maxJitter;
+        return new BlockPos(gridX + jitterX, centerY, gridZ + jitterZ);
+    }
+
+    // Checks the 3x3 grid neighbourhood to find whichever jittered sphere center
+    // is actually closest to pos in XZ. Required because jitter can make an
+    // adjacent cell's sphere closer than the cell pos snaps to.
+    public BlockPos getNearestCenterSphere(BlockPos pos) {
+        int nearestGridX = (int) Math.round(pos.getX() / (double) this.sphereDistance) * this.sphereDistance;
+        int nearestGridZ = (int) Math.round(pos.getZ() / (double) this.sphereDistance) * this.sphereDistance;
+        BlockPos nearest = getSphereCenter(nearestGridX, nearestGridZ);
+        double nearestDistSq = squaredXZDist(nearest, pos);
+        for (int gx = nearestGridX - this.sphereDistance; gx <= nearestGridX + this.sphereDistance; gx += this.sphereDistance) {
+            for (int gz = nearestGridZ - this.sphereDistance; gz <= nearestGridZ + this.sphereDistance; gz += this.sphereDistance) {
+                if (gx == nearestGridX && gz == nearestGridZ) continue;
+                BlockPos candidate = getSphereCenter(gx, gz);
+                double distSq = squaredXZDist(candidate, pos);
+                if (distSq < nearestDistSq) {
+                    nearestDistSq = distSq;
+                    nearest = candidate;
+                }
+            }
+        }
+        return nearest;
+    }
+
+    private static double squaredXZDist(BlockPos a, BlockPos b) {
+        double dx = a.getX() - b.getX();
+        double dz = a.getZ() - b.getZ();
+        return dx * dx + dz * dz;
+    }
+
+    // Per-sphere radius derived from a seed independent of position/Y.
+    // Snaps centerX/Z back to the grid so jitter doesn't affect the radius seed.
+    // Range: sphereRadius/2 .. sphereRadius*1.25  (e.g. 24..60 for default r=48)
+    public int getSphereRadius(int centerX, int centerZ) {
+        int gridX = (int) Math.round(centerX / (double) this.sphereDistance) * this.sphereDistance;
+        int gridZ = (int) Math.round(centerZ / (double) this.sphereDistance) * this.sphereDistance;
+        long radiusSeed = (long) gridX * 132897987541L ^ (long) gridZ * 341873128712L ^ this.seed;
+        WorldgenRandom r = new WorldgenRandom(new LegacyRandomSource(radiusSeed));
+        int minR = this.sphereRadius / 2;
+        int maxR = (int) (this.sphereRadius * 1.25);
+        return minR + r.nextInt(maxR - minR + 1);
+    }
+
     @Override
     public void buildSurface(WorldGenRegion region, StructureManager structureManager,
             RandomState randomState, ChunkAccess chunk) {
@@ -130,6 +184,7 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
 
         int xBase = chunk.getPos().getMinBlockX();
         int zBase = chunk.getPos().getMinBlockZ();
+        int centerR = getSphereRadius(centerPos.getX(), centerPos.getZ());
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 
         for (int x = 0; x < 16; x++) {
@@ -138,13 +193,12 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
                 int wz = z + zBase;
                 double dx = wx - centerPos.getX();
                 double dz = wz - centerPos.getZ();
-                if (Math.sqrt(dx * dx + dz * dz) > sphereRadius) continue;
+                if (Math.sqrt(dx * dx + dz * dz) > centerR) continue;
 
-                double sphereHalfHeight = Math.sqrt(sphereRadius * sphereRadius - dx * dx - dz * dz);
+                double sphereHalfHeight = Math.sqrt(centerR * centerR - dx * dx - dz * dz);
                 int topY = centerPos.getY() + (int) sphereHalfHeight;
                 int bottomY = centerPos.getY() - (int) sphereHalfHeight;
 
-                // Find topmost solid (non-air, non-fluid) block
                 int surfaceY = -1;
                 for (int y = topY; y >= bottomY; y--) {
                     pos.set(wx, y, wz);
@@ -182,7 +236,7 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
         double dx = nearestCenter.getX() - x;
         double dz = nearestCenter.getZ() - z;
         double dist = Math.sqrt(dx * dx + dz * dz);
-        if (dist < sphereRadius) return nearestCenter.getY();
+        if (dist < getSphereRadius(nearestCenter.getX(), nearestCenter.getZ())) return nearestCenter.getY();
         return world.getMinY();
     }
 
@@ -193,8 +247,9 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
         BlockPos center = getNearestCenterSphere(new BlockPos(x, 0, z));
         double dx = center.getX() - x;
         double dz = center.getZ() - z;
-        if (Math.sqrt(dx * dx + dz * dz) <= sphereRadius) {
-            double sphereHeight = Math.sqrt(sphereRadius * sphereRadius - dx * dx - dz * dz);
+        int centerR = getSphereRadius(center.getX(), center.getZ());
+        if (Math.sqrt(dx * dx + dz * dz) <= centerR) {
+            double sphereHeight = Math.sqrt(centerR * centerR - dx * dx - dz * dz);
             int lo = Math.max(0, center.getY() - (int) sphereHeight);
             int hi = Math.min(getGenDepth() - 1, center.getY() + (int) sphereHeight);
             for (int y = lo; y <= hi; y++) states[y] = defaultBlock;
@@ -221,6 +276,7 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
         BlockPos centerPos = getNearestCenterSphere(chunk.getPos().getWorldPosition());
         BlockPos oreCenterPos = getNearestOreSphere(chunk.getPos().getWorldPosition());
 
+        int centerR = getSphereRadius(centerPos.getX(), centerPos.getZ());
         Holder<Biome> centerBiome = getBiomeSourceAs().getBiomeHolderForSphere(centerPos.getX() / 4, centerPos.getZ() / 4);
         BlockState fluidBlock = getLakeBlock(centerPos, centerBiome);
 
@@ -237,9 +293,9 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
             double oreDz = pos.getZ() - oreCenterPos.getZ();
             double oreRadialDistance = Math.sqrt(oreDx * oreDx + oreDz * oreDz);
 
-            if (radialDistance <= this.sphereRadius) {
+            if (radialDistance <= centerR) {
                 double noise = this.noiseSampler.getValue(pos.getX() / 8.0, 0, pos.getZ() / 8.0) / 16;
-                double sphereHeight = Math.sqrt(this.sphereRadius * this.sphereRadius - dx * dx - dz * dz);
+                double sphereHeight = Math.sqrt(centerR * centerR - dx * dx - dz * dz);
                 generatedSphereHeight = sphereHeight;
 
                 for (int y = centerPos.getY() - (int) sphereHeight; y <= sphereHeight + centerPos.getY(); y++) {
@@ -290,16 +346,6 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
         else return defaultBlock;
     }
 
-    public BlockPos getNearestCenterSphere(BlockPos pos) {
-        int centerX = (int) Math.round(pos.getX() / (double) this.sphereDistance) * this.sphereDistance;
-        int centerZ = (int) Math.round(pos.getZ() / (double) this.sphereDistance) * this.sphereDistance;
-        long sphereSeed = (long) centerX * 341873128712L ^ (long) centerZ * 132897987541L ^ this.seed;
-        WorldgenRandom r = new WorldgenRandom(new LegacyRandomSource(sphereSeed));
-        float f = r.nextFloat() % 0.7f - 0.5f;
-        int centerY = (int) ((Math.pow(f, 3) + 0.5) * (this.sphereRadius * 2 - this.sphereRadius * 4)) + this.sphereRadius * 2;
-        return new BlockPos(centerX, centerY, centerZ);
-    }
-
     public BlockPos getNearestOreSphere(BlockPos pos) {
         int centerX = (int) Math.round(pos.getX() / (double) this.sphereDistance - 0.5) * this.sphereDistance;
         int centerZ = (int) Math.round(pos.getZ() / (double) this.sphereDistance - 0.5) * this.sphereDistance;
@@ -341,6 +387,7 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
     public void finishBiospheres(WorldGenLevel region, BlockPos chunkCenter) {
         BlockPos.MutableBlockPos current = new BlockPos.MutableBlockPos();
         BlockPos centerPos = getNearestCenterSphere(chunkCenter);
+        int centerR = getSphereRadius(centerPos.getX(), centerPos.getZ());
         Holder<Biome> centerBiome = getBiomeSourceAs().getBiomeHolderForSphere(centerPos.getX() / 4, centerPos.getZ() / 4);
 
         for (BlockPos pos : BlockPos.betweenClosed(
@@ -350,13 +397,13 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
             double dx = centerPos.getX() - pos.getX();
             double dz = centerPos.getZ() - pos.getZ();
             double radialDistance = Math.sqrt(dx * dx + dz * dz);
-            double sphereHeight = Math.sqrt(Math.max(0, this.sphereRadius * this.sphereRadius - dx * dx - dz * dz));
+            double sphereHeight = Math.sqrt(Math.max(0, centerR * centerR - dx * dx - dz * dz));
 
-            if (radialDistance <= this.sphereRadius + 16) {
+            if (radialDistance <= centerR + 16) {
                 for (int y = centerPos.getY() - (int) sphereHeight; y <= sphereHeight + centerPos.getY(); y++) {
                     double dy = centerPos.getY() - y;
                     double newRadialDistance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-                    if (newRadialDistance <= this.sphereRadius - 1) continue;
+                    if (newRadialDistance <= centerR - 1) continue;
 
                     double noise = this.noiseSampler.getValue(pos.getX() / 8.0, 0, pos.getZ() / 8.0) / 8;
                     double noiseTemp = noise + y / (double) centerPos.getY();
@@ -375,11 +422,11 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
                     region.setBlock(current.set(pos.getX(), y, pos.getZ()), blockState, 2);
                 }
 
-                double largerR = this.sphereRadius + 16.0;
+                double largerR = centerR + 16.0;
                 double largerHeight = Math.sqrt(Math.max(0, largerR * largerR - dx * dx - dz * dz));
                 for (int y = 0; y <= largerHeight + centerPos.getY(); y++) {
                     double dy = centerPos.getY() - y;
-                    if (Math.sqrt(dx * dx + dy * dy + dz * dz) >= this.sphereRadius) {
+                    if (Math.sqrt(dx * dx + dy * dy + dz * dz) >= centerR) {
                         region.setBlock(current.set(pos.getX(), y, pos.getZ()), Blocks.AIR.defaultBlockState(), 2);
                     }
                 }
@@ -389,48 +436,71 @@ public class BiospheresChunkGenerator extends ChunkGenerator {
                 BlockState topGlass = centerBiome.is(BiomeTags.IS_DEEP_OCEAN) ? Blocks.TINTED_GLASS.defaultBlockState()
                     : centerBiome.is(BiomeTags.IS_NETHER) ? Blocks.RED_STAINED_GLASS.defaultBlockState()
                     : Blocks.GLASS.defaultBlockState();
-                region.setBlock(current.set(centerPos.getX(), centerPos.getY() + sphereRadius - 1, centerPos.getZ()), topGlass, 2);
+                region.setBlock(current.set(centerPos.getX(), centerPos.getY() + centerR - 1, centerPos.getZ()), topGlass, 2);
             }
 
             makeBridges(pos, centerPos, getClosestSpheres(centerPos), region, current);
         }
     }
 
+    // Bridge slope math: for each direction, the bridge must reach the neighbor's
+    // center Y when pos crosses the neighbor's sphere edge.
+    //
+    // At the source sphere edge:  currentPos = 0  →  bridge Y = centerPos.getY()
+    // At the neighbor sphere edge: currentPos = ±span  →  bridge Y = nesw[i].getY()
+    // Therefore: slope = heightDiff / ±span
+    //
+    // span for +X: nesw[0].X - centerPos.X - centerR - neighborR  (positive)
+    // At nesw[0]'s -X edge: currentPos = centerPos.X - (nesw[0].X - neighborR) + centerR = -span  →  slope = heightDiff / -span
     public void makeBridges(BlockPos pos, BlockPos centerPos, BlockPos[] nesw, WorldGenLevel region,
             BlockPos.MutableBlockPos current) {
         double dx = centerPos.getX() - pos.getX();
         double dz = centerPos.getZ() - pos.getZ();
         double radialDistance = Math.sqrt(dx * dx + dz * dz);
+        int centerR = getSphereRadius(centerPos.getX(), centerPos.getZ());
 
         for (int i = 0; i < 4; i++) {
-            if (radialDistance > this.sphereRadius - 2) {
+            if (radialDistance > centerR - 2) {
+                int neighborR = getSphereRadius(nesw[i].getX(), nesw[i].getZ());
                 double slope = nesw[i].getY() - centerPos.getY();
-                double currentPos = 0;
+                double currentPos;
                 switch (i) {
-                    case 0:
-                        slope /= Math.abs((double)(centerPos.getZ() - nesw[i].getZ())) - 2 * this.sphereRadius;
-                        currentPos = centerPos.getX() - pos.getX() + this.sphereRadius;
+                    case 0: { // +X bridge to nesw[0]
+                        double span = nesw[i].getX() - centerPos.getX() - centerR - neighborR;
+                        if (span <= 0) break;
+                        slope /= -span;
+                        currentPos = centerPos.getX() - pos.getX() + centerR;
                         if (pos.getZ() <= centerPos.getZ() + 2 && pos.getZ() >= centerPos.getZ() - 2 && pos.getX() > centerPos.getX())
                             fillBridgeSlice(new BlockPos(pos.getX(), (int)(slope * currentPos + centerPos.getY()), pos.getZ()), centerPos, region, current, true);
                         break;
-                    case 1:
-                        slope /= -Math.abs((double)(centerPos.getZ() - nesw[i].getZ())) + 2 * this.sphereRadius;
-                        currentPos = centerPos.getX() - pos.getX() - this.sphereRadius;
+                    }
+                    case 1: { // -X bridge to nesw[1]
+                        double span = centerPos.getX() - nesw[i].getX() - centerR - neighborR;
+                        if (span <= 0) break;
+                        slope /= span;
+                        currentPos = centerPos.getX() - pos.getX() - centerR;
                         if (pos.getZ() <= centerPos.getZ() + 2 && pos.getZ() >= centerPos.getZ() - 2 && pos.getX() < centerPos.getX())
                             fillBridgeSlice(new BlockPos(pos.getX(), (int)(slope * currentPos + centerPos.getY()), pos.getZ()), centerPos, region, current, true);
                         break;
-                    case 2:
-                        slope /= -Math.abs((double)(centerPos.getZ() - nesw[i].getZ())) + 2 * this.sphereRadius;
-                        currentPos = centerPos.getZ() - pos.getZ() + this.sphereRadius;
+                    }
+                    case 2: { // +Z bridge to nesw[2]
+                        double span = nesw[i].getZ() - centerPos.getZ() - centerR - neighborR;
+                        if (span <= 0) break;
+                        slope /= -span;
+                        currentPos = centerPos.getZ() - pos.getZ() + centerR;
                         if (pos.getX() <= centerPos.getX() + 2 && pos.getX() >= centerPos.getX() - 2 && pos.getZ() > centerPos.getZ())
                             fillBridgeSlice(new BlockPos(pos.getX(), (int)(slope * currentPos + centerPos.getY()), pos.getZ()), centerPos, region, current, false);
                         break;
-                    case 3:
-                        slope /= Math.abs((double)(centerPos.getZ() - nesw[i].getZ())) - 2 * this.sphereRadius;
-                        currentPos = centerPos.getZ() - pos.getZ() - this.sphereRadius;
+                    }
+                    case 3: { // -Z bridge to nesw[3]
+                        double span = centerPos.getZ() - nesw[i].getZ() - centerR - neighborR;
+                        if (span <= 0) break;
+                        slope /= span;
+                        currentPos = centerPos.getZ() - pos.getZ() - centerR;
                         if (pos.getX() <= centerPos.getX() + 2 && pos.getX() >= centerPos.getX() - 2 && pos.getZ() < centerPos.getZ())
                             fillBridgeSlice(new BlockPos(pos.getX(), (int)(slope * currentPos + centerPos.getY()), pos.getZ()), centerPos, region, current, false);
                         break;
+                    }
                 }
             }
         }
