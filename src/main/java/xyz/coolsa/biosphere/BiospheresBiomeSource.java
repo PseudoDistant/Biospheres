@@ -1,143 +1,114 @@
 package xyz.coolsa.biosphere;
 
-import java.util.List;
-import java.util.Map;
-import java.util.function.BiFunction;
-import java.util.function.Function;
-import java.util.stream.Collectors;
-
-import com.google.common.base.Optional;
 import com.google.common.collect.ImmutableList;
-import com.mojang.datafixers.kinds.App;
 import com.mojang.serialization.Codec;
+import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderSet;
+import net.minecraft.core.RegistryCodecs;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeSource;
+import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.levelgen.LegacyRandomSource;
+import net.minecraft.world.level.levelgen.WorldgenRandom;
 
-import net.minecraft.block.Blocks;
-import net.minecraft.util.Identifier;
-import net.minecraft.util.dynamic.RegistryLookupCodec;
-import com.mojang.datafixers.util.Pair;
-
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.ChunkPos;
-import net.minecraft.util.registry.BuiltinRegistries;
-import net.minecraft.util.registry.Registry;
-import net.minecraft.util.registry.RegistryKey;
-import net.minecraft.world.biome.Biome;
-import net.minecraft.world.biome.BiomeKeys;
-import net.minecraft.world.biome.BuiltinBiomes;
-//import net.minecraft.world.biome.Biomes;
-//import net.minecraft.world.biome.BuiltinBiomes;
-import net.minecraft.world.biome.layer.BiomeLayers;
-import net.minecraft.world.biome.source.BiomeLayerSampler;
-import net.minecraft.world.biome.source.BiomeSource;
-import net.minecraft.world.biome.source.MultiNoiseBiomeSource;
-import net.minecraft.world.gen.ChunkRandom;
-import net.minecraft.world.gen.GenerationStep;
-import net.minecraft.world.gen.decorator.Decorator;
-import net.minecraft.world.gen.decorator.RangeDecoratorConfig;
-import net.minecraft.world.gen.feature.Feature;
-import net.minecraft.world.gen.feature.OreFeatureConfig;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.stream.Stream;
 
 public class BiospheresBiomeSource extends BiomeSource {
 
-	public static final Codec<BiospheresBiomeSource> CODEC = RecordCodecBuilder.create((instance) -> instance
-			.group(RegistryLookupCodec.of(Registry.BIOME_KEY).forGetter((generator) -> generator.registry),
-					Codec.LONG.fieldOf("seed").forGetter((generator) -> generator.seed))
-			.apply(instance, instance.stable(BiospheresBiomeSource::new)));
-	protected final long seed;
-	protected final int sphereDistance;
-	protected final int sphereRadius;
-	protected final ChunkRandom chunkRandom;
-	protected final Registry<Biome> registry;
-////	protected final long seed;
-////	protected final int squareSize 
-////	protected final int curveSize;
-////	private final BiomeLayerSampler biomeSampler;
-	//for the biomes, should i just clone every single one, register them as "biosphere:*biome*", and then generate with those?
-	//so we can do ores and stuff? that seems to be one of the better ideas i would say...
-	protected static final List<RegistryKey<Biome>> BIOMES = ImmutableList.<RegistryKey<Biome>>of(
-		 BiomeKeys.PLAINS
-		,BiomeKeys.FOREST
-		,BiomeKeys.BADLANDS
-		,BiomeKeys.BEACH
-		,BiomeKeys.JUNGLE
-		,BiomeKeys.CRIMSON_FOREST
-		,BiomeKeys.WARPED_FOREST
-		,BiomeKeys.MUSHROOM_FIELDS
-		,BiomeKeys.DESERT
-		,BiomeKeys.DARK_FOREST
-		,BiomeKeys.SNOWY_TUNDRA
-		,BiomeKeys.BAMBOO_JUNGLE
-		,BiomeKeys.BASALT_DELTAS
-		,BiomeKeys.FLOWER_FOREST
-		,BiomeKeys.SNOWY_TAIGA
-		,BiomeKeys.TAIGA
-		,BiomeKeys.LUSH_CAVES
-		,BiomeKeys.SWAMP
-		//,BiomeKeys.MOUNTAINS
-		,BiomeKeys.NETHER_WASTES
-		,BiomeKeys.ICE_SPIKES
-	);
+    public static final MapCodec<BiospheresBiomeSource> CODEC = RecordCodecBuilder.mapCodec(instance ->
+        instance.group(
+            RegistryCodecs.homogeneousList(Registries.BIOME).fieldOf("biomes").forGetter(src -> src.biomes),
+            Codec.LONG.fieldOf("seed").forGetter(src -> src.seed),
+            Codec.INT.listOf().optionalFieldOf("weights", List.of()).forGetter(src -> src.biomeWeights)
+        ).apply(instance, BiospheresBiomeSource::new)
+    );
 
-////	public static final Codec<BiosphereBiomeSource> CODEC = Codec.mapPair(Identifier.CODEC.flatXmap(
-////			identifier -> Optional.<MultiNoiseBiomeSource.Preset>ofNullable(this.Preset.field_24724.get(identifier))
-////					.map(DataResult::success).orElseGet(() -> DataResult.error("Unknown preset: " + identifier)),
-//BuiltinRegistries.BIOME.get(BuiltinBiomesreset -> DataResult.success(preset.id)).fieldOf("preset"), Codec.LONG.fieldOf("seed")).stable();
-//
-public BiospheresBiomeSource(Registry<Biome> registry, long seed) {
-		super(ImmutableList.of());
-		this.seed = seed;
-		this.sphereDistance = Biospheres.bsconfig.sphereRadius * 4;
-		this.sphereRadius = Biospheres.bsconfig.sphereRadius;
-		this.chunkRandom = new ChunkRandom(seed);
-		this.registry = registry;
-		// TODO Auto-generated constructor stub
-	}
+    public static final List<ResourceKey<Biome>> SPHERE_BIOME_KEYS = ImmutableList.of(
+        Biomes.PLAINS, Biomes.FOREST, Biomes.BADLANDS, Biomes.BEACH, Biomes.JUNGLE,
+        Biomes.CRIMSON_FOREST, Biomes.WARPED_FOREST, Biomes.MUSHROOM_FIELDS, Biomes.DESERT,
+        Biomes.DARK_FOREST, Biomes.SNOWY_PLAINS, Biomes.BAMBOO_JUNGLE, Biomes.BASALT_DELTAS,
+        Biomes.FLOWER_FOREST, Biomes.SNOWY_TAIGA, Biomes.TAIGA, Biomes.LUSH_CAVES,
+        Biomes.SWAMP, Biomes.NETHER_WASTES, Biomes.ICE_SPIKES
+    );
 
-	@Override
-	public Biome getBiomeForNoiseGen(int biomeX, int biomeY, int biomeZ) {
-//		if(biomeX < 0) biomeX++;
-//		if(biomeZ < 0) biomeZ++;
-//		if (Math.abs(biomeX) - 6 > ((squareSize + curveSize) / 8)
-//				|| Math.abs(biomeZ) - 6 > ((squareSize + curveSize) / 8))
-////		System.out.println("AAAAAAAAAA");
+    protected final long seed;
+    protected final int sphereDistance;
+    protected final int sphereRadius;
+    protected final HolderSet<Biome> biomes;
+    private final List<Holder<Biome>> sphereBiomeList;
+    // Parallel to sphereBiomeList. Missing entries default to 1.
+    final List<Integer> biomeWeights;
+    private final int totalWeight;
 
-//		BlockPos centerPos 
-		if (this.getDistanceFromSphere(biomeX + 1, biomeZ + 1) < this.sphereRadius + 6) {
-			return registry.get(this.getBiomeForSphere(biomeX, biomeZ));
-		}
-//		return BiomeSelectors.vanilla().;
-//		return this.biomeSampler.sample(biomeX, biomeZ);
-//		return Biomes.OCEAN;
-		return registry.get(BiomeKeys.THE_VOID);
-	}
+    public BiospheresBiomeSource(HolderSet<Biome> biomes, long seed, List<Integer> rawWeights) {
+        this.seed = seed;
+        this.sphereDistance = Biospheres.bsconfig.sphereRadius * 4;
+        this.sphereRadius = Biospheres.bsconfig.sphereRadius;
+        this.biomes = biomes;
+        List<Holder<Biome>> all = biomes.stream().toList();
+        // last entry is THE_VOID (used outside spheres)
+        this.sphereBiomeList = all.size() > 1 ? all.subList(0, all.size() - 1) : all;
 
-	public double getDistanceFromSphere(int biomeX, int biomeZ) {
-		int centerX = (int) Math.round(biomeX * 4 / (double) this.sphereDistance) * this.sphereDistance;
-		int centerZ = (int) Math.round(biomeZ * 4 / (double) this.sphereDistance) * this.sphereDistance;
-		this.chunkRandom.setTerrainSeed(centerX, centerZ);
-		BlockPos center = new BlockPos(centerX, 0, centerZ);
-		return Math.sqrt(center.getSquaredDistance(biomeX * 4, 0, biomeZ * 4, true));
-	}
+        List<Integer> weights = new ArrayList<>(this.sphereBiomeList.size());
+        int total = 0;
+        for (int i = 0; i < this.sphereBiomeList.size(); i++) {
+            int w = (i < rawWeights.size()) ? Math.max(1, rawWeights.get(i)) : 1;
+            weights.add(w);
+            total += w;
+        }
+        this.biomeWeights = Collections.unmodifiableList(weights);
+        this.totalWeight = total;
+    }
 
-	public RegistryKey<Biome> getBiomeForSphere(int biomeX, int biomeZ) {
-		int centerX = (int) Math.round(biomeX * 4 / (double) this.sphereDistance) * this.sphereDistance;
-		int centerZ = (int) Math.round(biomeZ * 4 / (double) this.sphereDistance) * this.sphereDistance;
-		this.chunkRandom.setTerrainSeed(centerX, centerZ);
-		int randomChoice = this.chunkRandom.nextInt(BiospheresBiomeSource.BIOMES.size());
-		return BiospheresBiomeSource.BIOMES.get(randomChoice);
-	}
+    @Override
+    protected MapCodec<? extends BiomeSource> codec() {
+        return CODEC;
+    }
 
-	@Override
-	public BiomeSource withSeed(long seed) {
-		return new BiospheresBiomeSource(this.registry, seed);
-		// TODO Auto-generated method stub
-//		return new BiosphereBiomeSource(seed, this.squareSize, this.curveSize);
-	}
+    @Override
+    protected Stream<Holder<Biome>> collectPossibleBiomes() {
+        return biomes.stream();
+    }
 
-	@Override
-	protected Codec<? extends BiomeSource> getCodec() {
-		// TODO Auto-generated method stub
-		return BiospheresBiomeSource.CODEC;
-	}
+    @Override
+    public Holder<Biome> getNoiseBiome(int biomeX, int biomeY, int biomeZ, Climate.Sampler sampler) {
+        if (getDistanceFromSphere(biomeX + 1, biomeZ + 1) < this.sphereRadius + 6) {
+            return getBiomeHolderForSphere(biomeX, biomeZ);
+        }
+        List<Holder<Biome>> all = biomes.stream().toList();
+        return all.get(all.size() - 1);
+    }
+
+    public double getDistanceFromSphere(int biomeX, int biomeZ) {
+        int centerX = (int) Math.round(biomeX * 4 / (double) this.sphereDistance) * this.sphereDistance;
+        int centerZ = (int) Math.round(biomeZ * 4 / (double) this.sphereDistance) * this.sphereDistance;
+        double dx = centerX - biomeX * 4;
+        double dz = centerZ - biomeZ * 4;
+        return Math.sqrt(dx * dx + dz * dz);
+    }
+
+    public Holder<Biome> getBiomeHolderForSphere(int biomeX, int biomeZ) {
+        int centerX = (int) Math.round(biomeX * 4 / (double) this.sphereDistance) * this.sphereDistance;
+        int centerZ = (int) Math.round(biomeZ * 4 / (double) this.sphereDistance) * this.sphereDistance;
+        long sphereSeed = (long) centerX * 341873128712L ^ (long) centerZ * 132897987541L ^ this.seed;
+        WorldgenRandom random = new WorldgenRandom(new LegacyRandomSource(sphereSeed));
+        int roll = random.nextInt(totalWeight);
+        for (int i = 0; i < sphereBiomeList.size(); i++) {
+            roll -= biomeWeights.get(i);
+            if (roll < 0) return sphereBiomeList.get(i);
+        }
+        return sphereBiomeList.get(sphereBiomeList.size() - 1);
+    }
+
+    public ResourceKey<Biome> getBiomeKeyForSphere(int biomeX, int biomeZ) {
+        return getBiomeHolderForSphere(biomeX, biomeZ).unwrapKey().orElse(Biomes.PLAINS);
+    }
 }
