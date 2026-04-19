@@ -32,9 +32,9 @@
   },
 
   "depends": {
-    "fabricloader": ">=0.7.4",
-    "fabric": "*",
-    "minecraft": "1.17.x"
+    "fabricloader": ">=0.18.6",
+    "fabric-api": "*",
+    "minecraft": "~26.1"
   },
   "suggests": {
     "flamingo": "*"
