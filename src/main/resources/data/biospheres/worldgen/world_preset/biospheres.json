@@ -1,0 +1,85 @@
+{
+  "dimensions": {
+    "minecraft:overworld": {
+      "type": "minecraft:overworld",
+      "generator": {
+        "type": "coolsa:biosphere",
+        "biome_source": {
+          "type": "coolsa:biosphere_biomes",
+          "seed": 0,
+          "biomes": [
+            "minecraft:plains",
+            "minecraft:forest",
+            "minecraft:badlands",
+            "minecraft:beach",
+            "minecraft:jungle",
+            "minecraft:crimson_forest",
+            "minecraft:warped_forest",
+            "minecraft:mushroom_fields",
+            "minecraft:desert",
+            "minecraft:dark_forest",
+            "minecraft:snowy_plains",
+            "minecraft:bamboo_jungle",
+            "minecraft:basalt_deltas",
+            "minecraft:flower_forest",
+            "minecraft:snowy_taiga",
+            "minecraft:taiga",
+            "minecraft:lush_caves",
+            "minecraft:swamp",
+            "minecraft:nether_wastes",
+            "minecraft:ice_spikes",
+            "minecraft:the_void"
+          ],
+          "weights": [
+            3,
+            3,
+            2,
+            2,
+            3,
+            1,
+            1,
+            1,
+            2,
+            3,
+            2,
+            2,
+            1,
+            2,
+            2,
+            3,
+            2,
+            2,
+            1,
+            1
+          ]
+        },
+        "seed": 0,
+        "sphere_distance": 192,
+        "sphere_radius": 48,
+        "lake_radius": 12,
+        "shore_radius": 5
+      }
+    },
+    "minecraft:the_nether": {
+      "type": "minecraft:the_nether",
+      "generator": {
+        "type": "minecraft:noise",
+        "biome_source": {
+          "type": "minecraft:multi_noise",
+          "preset": "minecraft:nether"
+        },
+        "settings": "minecraft:nether"
+      }
+    },
+    "minecraft:the_end": {
+      "type": "minecraft:the_end",
+      "generator": {
+        "type": "minecraft:noise",
+        "biome_source": {
+          "type": "minecraft:the_end"
+        },
+        "settings": "minecraft:end"
+      }
+    }
+  }
+}
